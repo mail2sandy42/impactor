@@ -1,0 +1,37 @@
+# A Windows build of this fork, started by hand: plume_utils' tests on Linux, then plumeimpactor.exe and plumesign.exe
+# cross-compiled for x86_64 Windows as release.yml builds them, kept as the run's artifact. On the owner's PC an
+# antivirus deletes Rust's build scripts, so it is built here.
+name: Windows build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 nasm libglib2.0-dev libsecret-1-dev libgtk-3-dev libxdo-dev libappindicator3-dev
+
+      - name: Test
+        run: cargo test -p plume_utils --lib
+
+      - name: Build
+        run: cargo build --bins --workspace --release --target x86_64-pc-windows-gnu
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v4
+        with:
+          name: impactor-windows-x86_64
+          path: |
+            target/x86_64-pc-windows-gnu/release/plumeimpactor.exe
+            target/x86_64-pc-windows-gnu/release/plumesign.exe
+          retention-days: 30

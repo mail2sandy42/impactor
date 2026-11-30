@@ -220,7 +220,10 @@ fn collect_embeded_bundles_from_dir(dir: &PathBuf) -> Result<Vec<Bundle>, Error>
                 if let Ok(bundle) = Bundle::new(&path) {
                     bundles.push(bundle.clone());
 
-                    if bundle.bundle_type != BundleType::App {
+                    // A nested app's own bundles are left alone, but a watch app (App.app/Watch/*.app) carries
+                    // its extensions, such as its complications, inside itself: they must be renamed, registered
+                    // and signed with it, or the device refuses the install (AppexBundleIDNotPrefixed).
+                    if bundle.bundle_type != BundleType::App || is_watch_app(&path) {
                         if let Ok(embedded) = bundle.collect_nested_bundles() {
                             bundles.extend(embedded);
                         }
@@ -238,6 +241,12 @@ fn collect_embeded_bundles_from_dir(dir: &PathBuf) -> Result<Vec<Bundle>, Error>
     }
 
     Ok(bundles)
+}
+
+/// Whether a bundle is a watch app embedded in an iOS app: an `.app` in the app's `Watch` folder.
+fn is_watch_app(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("app")
+        && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("Watch")
 }
 
 fn is_macho_dylib(path: &std::path::Path) -> bool {
@@ -289,5 +298,43 @@ impl BundleType {
     /// Returns true if this bundle type should be code signed
     pub fn should_be_signed(&self) -> bool {
         !matches!(self, BundleType::Unknown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle_at(root: &std::path::Path, relative: &str) {
+        let dir = root.join(relative);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Info.plist"), "<plist version=\"1.0\"><dict/></plist>").unwrap();
+    }
+
+    #[test]
+    fn collects_the_extensions_inside_a_watch_app_but_not_inside_another_nested_app() {
+        let root = std::env::temp_dir().join(format!("plume-bundles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        bundle_at(&root, "App.app");
+        bundle_at(&root, "App.app/PlugIns/Widget.appex");
+        bundle_at(&root, "App.app/Watch/Watch.app");
+        bundle_at(&root, "App.app/Watch/Watch.app/PlugIns/WatchWidget.appex");
+        bundle_at(&root, "App.app/Payload/Other.app");
+        bundle_at(&root, "App.app/Payload/Other.app/PlugIns/OtherWidget.appex");
+
+        let app = Bundle::new(root.join("App.app")).unwrap();
+        let names: Vec<String> = app
+            .collect_nested_bundles()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b.bundle_dir().file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(names.contains(&"Widget.appex".to_string()));
+        assert!(names.contains(&"Watch.app".to_string()));
+        assert!(names.contains(&"WatchWidget.appex".to_string()));
+        assert!(names.contains(&"Other.app".to_string()));
+        assert!(!names.contains(&"OtherWidget.appex".to_string()));
     }
 }
