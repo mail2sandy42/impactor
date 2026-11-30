@@ -157,6 +157,7 @@ pub async fn execute(args: SignArgs) -> Result<()> {
             session
                 .qh_ensure_device(&team_id, &dev.name, &dev.udid)
                 .await?;
+            dev.register_paired_watches(&session, &team_id).await;
         }
 
         signer

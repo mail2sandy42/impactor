@@ -353,6 +353,7 @@ pub(crate) async fn run_installation(
                     .qh_ensure_device(team_id, &dev.name, &dev.udid)
                     .await
                     .map_err(|e| e.to_string())?;
+                dev.register_paired_watches(&session, team_id).await;
             }
 
             send("Extracting package...".to_string(), 50);

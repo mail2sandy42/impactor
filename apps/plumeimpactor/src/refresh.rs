@@ -266,6 +266,7 @@ impl RefreshDaemon {
             .qh_ensure_device(&team_id_string, &device.name, &device.udid)
             .await
             .map_err(|e| format!("Failed to ensure device: {}", e))?;
+        device.register_paired_watches(session, &team_id_string).await;
 
         let bundle =
             Bundle::new(app.path.clone()).map_err(|e| format!("Failed to create bundle: {}", e))?;

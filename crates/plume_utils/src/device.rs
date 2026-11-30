@@ -1,6 +1,7 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use idevice::companion_proxy::CompanionProxy;
 use idevice::core_device_proxy::CoreDeviceProxy;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
@@ -12,6 +13,7 @@ use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice};
 use idevice::utils::installation;
 use idevice::{IdeviceService, RemoteXpcClient};
 use plume_core::MobileProvision;
+use plume_core::developer::DeveloperSession;
 
 use crate::Error;
 use crate::options::SignerAppReal;
@@ -67,6 +69,45 @@ impl Device {
                 .await?;
         let values = lockdown.get_value(None, None).await?;
         Ok(get_dict_string!(values, "DeviceName"))
+    }
+
+    /// The Apple Watches paired with this iPhone, each its UDID and name, as the iPhone's companion proxy lists them.
+    /// None when it is not on USB, has no watch, or cannot say.
+    pub async fn paired_watches(&self) -> Vec<(String, String)> {
+        let Some(device) = &self.usbmuxd_device else {
+            return Vec::new();
+        };
+        let provider = device.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), CONNECTION_LABEL);
+        let Ok(mut proxy) = CompanionProxy::connect(&provider).await else {
+            return Vec::new();
+        };
+        let Ok(udids) = proxy.get_device_registry().await else {
+            return Vec::new();
+        };
+        let mut watches = Vec::new();
+        for udid in udids {
+            let name = proxy
+                .get_value(udid.clone(), "DeviceName")
+                .await
+                .ok()
+                .and_then(|v| v.as_string().map(str::to_string))
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| format!("{}'s Apple Watch", self.name));
+            watches.push((udid, name));
+        }
+        watches
+    }
+
+    /// Registers this iPhone's paired watches with the team as the iPhone is, so a free account's profile carries them
+    /// and an app's watch app can be installed on them. A watch that cannot be registered is logged and left: the app
+    /// still installs on the iPhone.
+    pub async fn register_paired_watches(&self, session: &DeveloperSession, team_id: &String) {
+        for (udid, name) in self.paired_watches().await {
+            match session.qh_ensure_device(team_id, &name, &udid).await {
+                Ok(_) => log::info!("Registered paired watch: {name} ({udid})"),
+                Err(err) => log::warn!("Could not register paired watch {name} ({udid}): {err}"),
+            }
+        }
     }
 
     pub async fn installed_apps(&self) -> Result<Vec<SignerAppReal>, Error> {
