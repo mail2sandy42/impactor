@@ -6,6 +6,7 @@ use dialoguer::Select;
 use idevice::{
     IdeviceService,
     installation_proxy::InstallationProxyClient,
+    syslog_relay::SyslogRelayClient,
     usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
 };
 use plume_utils::{Device, Package, get_device_for_id};
@@ -39,6 +40,12 @@ pub struct DeviceArgs {
     /// App identifier for the app to use for pairing record installation (optional, will prompt if not provided)
     #[arg(long = "pairing-app-identifier", value_name = "IDENTIFIER")]
     pub pairing_app_identifier: Option<String>,
+    /// Print the device's system log for this many seconds, such as while a watch app installs
+    #[arg(long = "syslog", value_name = "SECONDS", conflicts_with = "mac")]
+    pub syslog: Option<u64>,
+    /// Only the syslog lines holding one of these words (comma-separated, any case); every line when unset
+    #[arg(long = "grep", value_name = "WORDS", requires = "syslog")]
+    pub grep: Option<String>,
     /// Install to connected Mac (arm64 only)
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[arg(short = 'm', long = "mac", value_name = "MAC", conflicts_with = "udid")]
@@ -92,6 +99,10 @@ pub async fn execute(args: DeviceArgs) -> Result<()> {
             .await?;
     }
 
+    if let Some(seconds) = args.syslog {
+        print_syslog(&device, seconds, args.grep.as_deref().unwrap_or("")).await?;
+    }
+
     if args.pairing {
         if let Some(pairing_path) = args.pairing_path {
             log::info!(
@@ -140,6 +151,36 @@ pub async fn select_device(device_udid: Option<String>) -> Result<Device> {
         .interact()?;
 
     Ok(devices[selection].clone())
+}
+
+/// The device's system log for `seconds`, only the lines holding one of `words` (comma-separated, any case).
+async fn print_syslog(device: &Device, seconds: u64, words: &str) -> Result<()> {
+    let words: Vec<String> = words
+        .split(',')
+        .map(|w| w.trim().to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let usbmuxd = device
+        .usbmuxd_device
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("The device is not connected over USB"))?;
+    let provider = usbmuxd.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "plume_syslog");
+    let mut relay = SyslogRelayClient::connect(&provider)
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to start the syslog relay: {}", e))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    // a phone's log never goes quiet for long, so the deadline is checked line by line
+    while std::time::Instant::now() < deadline {
+        let line = relay
+            .next()
+            .await
+            .map_err(|e| anyhow::anyhow!("The syslog relay stopped: {}", e))?;
+        let lower = line.to_lowercase();
+        if words.is_empty() || words.iter().any(|w| lower.contains(w.as_str())) {
+            println!("{line}");
+        }
+    }
+    Ok(())
 }
 
 async fn apps(device: &Device) -> Result<String, Error> {
